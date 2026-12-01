@@ -39,6 +39,11 @@ cp accounts.example.csv accounts.csv
 
 每行一个订阅/Foundry 资源，所有行同时运行，互不影响。
 
+- **同一个 `accounts.csv` 只放同一租户下的订阅**：运行前用 `az login --tenant <租户ID>` 登录该租户。不同租户的订阅请分别准备 CSV，分开运行。
+- **每个订阅只写一行**：同一订阅、同一区域的部署共用 TPM 配额，Tier 记录也按订阅统计。重复时脚本会提示；订阅和 `name` 都相同的行会被跳过。
+- **资源按总量计算**：所有行在同一个进程里运行，上传带宽和 CPU 按各行之和估算（见第 5 节）。例如 3 个 Tier 3 订阅同时运行，需要的带宽接近一个 Tier 5。订阅较多时建议在 Azure VM 上运行，或拆成多个 CSV 分机器运行。
+- **同时运行多个脚本进程时**，每个进程必须用不同的 `--results-dir`，例如 `python3 quota_booster.py --accounts-file accounts_01.csv --results-dir results/group01`。多个进程同时写同一个 `results/` 会互相覆盖汇总文件。
+
 | 列 | 说明 |
 |---|---|
 | `subscription` | Azure 订阅 ID（用于查询 Tier） |
@@ -182,5 +187,5 @@ python quota_booster.py                # Ctrl+B 再按 D 离开会话，运行�
 | 429 | 已用满配额，正常现象；占比明显过高时适当降低并发 |
 | 少量 500 / 超时 | 服务端偶发抖动，可忽略；明显增多时降低并发 |
 | TPM 达不到上限且没有 429 | 提高并发；本地运行时检查上传带宽，或改用 Azure VM |
-| Tier 显示"未知" | Azure CLI 未登录或没有订阅读取权限，不影响运行 |
+| Tier 显示"未知" | Azure CLI 未登录、登录的不是该订阅所属租户，或没有订阅读取权限，不影响运行 |
 | 运行后 Tier 没变化 | 正常，需要持续多天运行 |

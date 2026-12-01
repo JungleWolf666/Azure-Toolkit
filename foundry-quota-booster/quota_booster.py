@@ -127,7 +127,7 @@ def fetch_quota_tier(subscription_id):
     )
     try:
         proc = subprocess.run(
-            ["az", "rest", "--method", "get", "--url", url],
+            ["az", "rest", "--method", "get", "--url", url, "--subscription", subscription_id],
             capture_output=True, text=True, timeout=30,
         )
         if proc.returncode != 0:
@@ -403,6 +403,7 @@ def upsert_fleet_index(results_root, subscription_id, args, stats, elapsed, cost
             for row in csv.DictReader(f):
                 rows[row["subscription_id"]] = row
     other_count = sum(c for k, c in stats.status_counts.items() if k not in (200, 429))
+    previous = rows.get(subscription_id, {})
     rows[subscription_id] = {
         "subscription_id": subscription_id,
         "name": args.label,
@@ -416,8 +417,9 @@ def upsert_fleet_index(results_root, subscription_id, args, stats, elapsed, cost
         "other_count": other_count,
         "total_tokens": stats.total_tokens,
         "estimated_cost_usd": f"{cost:.6f}" if cost is not None else "",
-        "quota_tier": tier_info["tier"] if tier_info else "",
-        "tier_assignment_date": tier_info["assignment_date"] if tier_info else "",
+        # 本次查询失败时保留上次已知的 Tier，否则下次运行没有对比基准，会漏掉升级提醒和统计
+        "quota_tier": tier_info["tier"] if tier_info else previous.get("quota_tier", ""),
+        "tier_assignment_date": tier_info["assignment_date"] if tier_info else previous.get("tier_assignment_date", ""),
         "results_dir": args.results_dir,
     }
     with open(fleet_path, "w", newline="", encoding="utf-8") as f:
@@ -581,7 +583,7 @@ def record_tier_transition(results_dir, results_root, subscription_id, label, mo
 
 
 
-async def run(args):
+async def run(args, stop_event):
     with open(args.prompt_file, "r", encoding="utf-8") as f:
         prompt = f.read()
     prompt_repeat = max(1, getattr(args, "prompt_repeat", 1))
@@ -593,18 +595,12 @@ async def run(args):
     make_body = build_request_body(args.model, prompt, args.max_tokens, getattr(args, "cache_bust", False))
 
     stats = Stats()
-    stop_event = asyncio.Event()
     started_at = datetime.now(timezone.utc)
     start_time = time.monotonic()
     deadline = start_time + args.duration
     subscription_id = getattr(args, "subscription_id", None) or args.label
 
     loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        try:
-            loop.add_signal_handler(sig, stop_event.set)
-        except NotImplementedError:
-            pass  # Windows 上不支持 add_signal_handler
 
     start_tier_info = None
     if not args.no_tier_check:
@@ -725,6 +721,8 @@ class RunConfig(argparse.Namespace):
 
 def load_accounts_csv(path, defaults):
     configs = []
+    seen_subscriptions = set()
+    seen_folders = set()
     with open(path, "r", newline="", encoding="utf-8-sig") as f:
         for line_no, row in enumerate(csv.DictReader(f), start=2):
             subscription = (row.get("subscription") or "").strip()
@@ -737,6 +735,17 @@ def load_accounts_csv(path, defaults):
                 continue
             # 文件夹名用「友好名_订阅ID前8位」，订阅量大时既好认又不会因为重名而互相覆盖
             folder_name = _sanitize_name(f"{name}_{subscription[:8]}") if name else _sanitize_name(subscription)
+            if folder_name in seen_folders:
+                print(f"accounts.csv 第 {line_no} 行与前面某行的订阅和 name 都相同，结果会互相覆盖，已跳过", file=sys.stderr)
+                continue
+            if subscription in seen_subscriptions:
+                print(
+                    f"注意：accounts.csv 第 {line_no} 行与前面某行是同一订阅。同一订阅同一区域的部署共用 TPM 配额，"
+                    f"Tier 变化提醒和升级统计也按订阅记录，建议每个订阅只保留一行",
+                    file=sys.stderr,
+                )
+            seen_folders.add(folder_name)
+            seen_subscriptions.add(subscription)
             cfg = RunConfig(
                 label=name or subscription,
                 subscription_id=subscription,
@@ -764,7 +773,18 @@ def load_accounts_csv(path, defaults):
 
 
 async def run_all(configs):
-    await asyncio.gather(*(run(cfg) for cfg in configs))
+    # 所有账号共用一个停止信号：信号处理器每个事件循环只能注册一个，按账号各自注册会只生效最后一个
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+        except NotImplementedError:
+            pass  # Windows 上不支持 add_signal_handler
+    results = await asyncio.gather(*(run(cfg, stop_event) for cfg in configs), return_exceptions=True)
+    for cfg, result in zip(configs, results):
+        if isinstance(result, BaseException):
+            print(f"[{cfg.label}] 运行出错（其他账号不受影响）: {result!r}", file=sys.stderr)
 
 
 def main():

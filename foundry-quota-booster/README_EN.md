@@ -39,6 +39,11 @@ cp accounts.example.csv accounts.csv
 
 One row per subscription / Foundry resource. All rows run at the same time, independently.
 
+- **One tenant per `accounts.csv`**: put only subscriptions from the same tenant in one file, and sign in to that tenant first with `az login --tenant <tenant-id>`. Prepare a separate CSV for each tenant and run them separately.
+- **One row per subscription**: deployments in the same subscription and region share the TPM quota, and tier records are kept per subscription. The script warns about duplicate subscriptions and skips rows whose subscription and `name` are both duplicated.
+- **Resources add up**: all rows run in one process, so upload bandwidth and CPU are the sum of all rows (see section 5). For example, three Tier 3 subscriptions at once need roughly the bandwidth of one Tier 5. With many subscriptions, run on an Azure VM or split them into several CSV files on different machines.
+- **When running several script processes at the same time**, give each process its own `--results-dir`, e.g. `python3 quota_booster.py --accounts-file accounts_01.csv --results-dir results/group01`. Processes writing to the same `results/` overwrite each other's summary files.
+
 | Column | Description |
 |---|---|
 | `subscription` | Azure subscription ID (used to query the tier) |
@@ -182,5 +187,5 @@ In the `results/` root:
 | 429 | Quota fully used, expected; lower the concurrency a little if the share is very high |
 | A few 500 / timeouts | Occasional service-side issues, can be ignored; lower the concurrency if they increase |
 | TPM below the limit and no 429 | Raise the concurrency; when running locally check upload bandwidth or use an Azure VM |
-| Tier shown as "unknown" | Azure CLI not signed in or no read access to the subscription; the run is not affected |
+| Tier shown as "unknown" | Azure CLI not signed in, signed in to a different tenant than the subscription's, or no read access to the subscription; the run is not affected |
 | Tier unchanged after a run | Expected; keep running for several days |
