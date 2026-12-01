@@ -2,7 +2,7 @@
 
 **Automatic quota tier upgrades for Azure Foundry**
 
-[中文](README.md) | English
+[中文](README.md) | English · [Releases](https://github.com/JungleWolf666/Azure-Toolkit/releases?q=foundry-quota-booster&expanded=true) · [Changelog](CHANGELOG.md)
 
 Foundry Quota Booster sends sustained concurrent requests to a model deployment so that token throughput stays close to the limit of the subscription's current quota tier. This builds up the usage that Azure's automatic tier upgrade evaluates. Every run records token usage, status codes, estimated cost and the current tier, and the tool automatically reports how many days and how much spend each tier took.
 

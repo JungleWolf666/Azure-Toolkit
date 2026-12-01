@@ -2,7 +2,7 @@
 
 **Azure Foundry 配额 Tier 自动提升工具**
 
-中文 | [English](README_EN.md)
+中文 | [English](README_EN.md) · [版本与下载](https://github.com/JungleWolf666/Azure-Toolkit/releases?q=foundry-quota-booster&expanded=true) · [更新记录](CHANGELOG.md)
 
 对指定模型部署持续发起并发请求，把 Token 吞吐维持在当前配额 Tier 的上限附近，为 Azure 基于消费趋势的自动 Tier 升级积累用量。每次运行会记录 Token 用量、状态码分布、预估费用和当前 Tier，并自动统计每一级 Tier 花了多少天和费用。
 
