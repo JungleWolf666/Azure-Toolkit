@@ -1,0 +1,24 @@
+# Secrets and credentials
+accounts.csv
+*.pem
+*.key
+*.pfx
+.env
+.env.*
+
+# Run outputs and local data
+results/
+logs/
+backups/
+*.log
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/

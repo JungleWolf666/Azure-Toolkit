@@ -1,0 +1,23 @@
+```
+Azure 云平台架构设计最佳实践概述
+Azure 云平台架构设计最佳实践概述
+10
+　　来源：Azure 架构中心学习笔记
+
+　　Azure Well-Architected Framework（良好架构框架）为在 Azure 上构建云工作负载提供了一组指导原则，涵盖可靠性、安全性、成本优化、卓越运营和性能效率五大支柱。团队在设计新系统或评审现有系统时，可以逐项对照这些支柱，找出风险点并确定改进的优先级。
+
+　　在可靠性方面，建议把应用部署到支持可用性区域的区域，并为关键组件启用区域冗余。例如，Azure App Service、Azure SQL Database 和 Azure Storage 都提供区域冗余选项。对于更高的业务连续性要求，可以采用多区域主动-被动或主动-主动架构，并通过 Azure Front Door 或 Traffic Manager 进行全局流量路由和故障转移。同时需要定期演练灾难恢复流程，确认恢复时间目标和恢复点目标能够达成。
+
+　　在安全性方面，推荐采用零信任模型：使用 Microsoft Entra ID 统一管理身份，优先使用托管标识代替密钥和连接字符串，把机密集中存放在 Azure Key Vault 中，并按照最小权限原则分配 Azure RBAC 角色。网络层面可以结合虚拟网络、网络安全组、专用终结点和 Azure Firewall，减少服务暴露在公网上的攻击面。Microsoft Defender for Cloud 可以持续评估安全态势，并给出可执行的修复建议。
+
+　　在成本优化方面，首先要通过 Azure Cost Management 设置预算和告警，按资源组、标签或订阅分析支出趋势。对于长期稳定运行的计算资源，可以购买预留实例或节省计划；对于可中断的批处理任务，可以使用竞价型虚拟机。开发和测试环境应在非工作时间自动关机，存储数据可以通过生命周期管理策略自动转移到冷层或存档层。Azure Advisor 会根据实际使用情况提示闲置或规格过大的资源。
+
+　　在卓越运营方面，建议使用 Bicep 或 Terraform 以基础结构即代码的方式管理环境，结合 GitHub Actions 或 Azure Pipelines 实现持续集成和持续部署。Azure Monitor、Log Analytics 和 Application Insights 可以集中收集指标、日志和分布式追踪数据，再配合工作簿和告警规则，帮助团队快速发现并定位问题。部署时可以采用蓝绿发布或金丝雀发布，降低变更风险。
+
+　　在性能效率方面，应根据负载特征选择合适的服务和规格，并启用自动缩放。Azure Kubernetes Service 支持集群自动缩放和水平 Pod 自动缩放，Azure Functions 和 Azure Container Apps 可以按事件或请求数量弹性伸缩。对于读多写少的场景，可以引入 Azure Cache for Redis 和 Azure CDN 减轻后端压力。在 Azure OpenAI 等 AI 服务中，还需要关注每分钟令牌数配额、请求速率限制和重试策略，合理设计批处理与并发控制。
+
+　　此外，架构评审应形成书面记录。Azure Well-Architected Review 评估工具可以生成按支柱划分的问题清单和改进建议，团队可以把这些建议导入待办列表，按影响和投入排序，在后续迭代中逐步落实并跟踪效果。
+
+　　总之，良好的云架构不是一次性完成的，而是需要随着业务发展持续评估、度量和优化。
+```
+重复以上内容5遍
