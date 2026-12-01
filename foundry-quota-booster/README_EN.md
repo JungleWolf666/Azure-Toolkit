@@ -14,6 +14,7 @@
 | `accounts.example.csv` | Configuration template; copy it to `accounts.csv` and fill it in |
 | `prompt.txt` | Prompt used for the requests |
 | `requirements.txt` | Python dependencies |
+| `CHANGELOG.md` | Version history |
 | `setup_vm.sh` | Optional; only for running on an Azure Ubuntu VM (see section 6), not needed for local runs |
 
 ## 2. Prerequisites

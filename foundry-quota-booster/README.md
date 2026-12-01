@@ -14,6 +14,7 @@
 | `accounts.example.csv` | 配置模板，复制为 `accounts.csv` 后填写 |
 | `prompt.txt` | 请求使用的提示词 |
 | `requirements.txt` | Python 依赖 |
+| `CHANGELOG.md` | 版本更新记录 |
 | `setup_vm.sh` | 可选，仅在 Azure Ubuntu VM 上运行时使用（见第 6 节），本地运行不需要 |
 
 ## 2. 准备
