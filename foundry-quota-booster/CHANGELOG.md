@@ -1,4 +1,4 @@
-# 更新记录 / Changelog
+# Foundry Quota Booster 更新记录 / Changelog
 
 ## v1.0.0 - 2026-12-01
 

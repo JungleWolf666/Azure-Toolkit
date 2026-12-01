@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-quota_booster.py —— Azure Foundry 配额 Tier 提升工具
+Foundry Quota Booster：Azure Foundry 配额 Tier 自动提升工具
 
 对 accounts.csv 中的每个模型部署持续发起并发请求，把 Token 吞吐维持在当前配额 Tier
 上限附近，并记录 Token、状态码、预估费用、当前 Tier 及每级 Tier 的升级成本。
@@ -120,7 +120,7 @@ def estimate_cost(model, prompt_tokens, completion_tokens, cached_tokens=0):
 
 def fetch_quota_tier(subscription_id):
     # 依赖本地已登录的 az CLI 会话（az login），调用控制面 API 查询订阅当前的配额 Tier；
-    # label 不是真实订阅 ID、未装 az、未登录等情况一律返回 None，不中断压测流程。
+    # label 不是真实订阅 ID、未装 az、未登录等情况一律返回 None，不中断运行流程。
     url = (
         f"https://management.azure.com/subscriptions/{subscription_id}"
         "/providers/Microsoft.CognitiveServices/quotaTiers?api-version=2025-10-01-preview"
@@ -245,7 +245,7 @@ async def worker(session, url, headers, make_body, stats, deadline, stop_event, 
                 try:
                     data = await resp.json(content_type=None)
                 except (json.JSONDecodeError, aiohttp.ContentTypeError):
-                    # 偶发的 500/网关错误可能返回空包体或非 JSON 内容，跳过解析不要让单个坏响应拖垮整个压测
+                    # 偶发的 500/网关错误可能返回空包体或非 JSON 内容，跳过解析不要让单个坏响应拖垮整个运行
                     data = None
                 in_flight = False
                 if resp.status == 200:
@@ -428,7 +428,7 @@ def upsert_fleet_index(results_root, subscription_id, args, stats, elapsed, cost
 
 
 def read_last_known_tier(results_root, subscription_id):
-    # 从 fleet_index.csv 里读上一次真实跑完压测时记录的 Tier，用于和这次开始前查到的 Tier 比较
+    # 从 fleet_index.csv 里读上一次真实跑完时记录的 Tier，用于和这次开始前查到的 Tier 比较
     fleet_path = os.path.join(results_root, "fleet_index.csv")
     if not os.path.exists(fleet_path):
         return None
@@ -440,7 +440,7 @@ def read_last_known_tier(results_root, subscription_id):
 
 
 def update_fleet_tier_only(results_root, subscription_id, tier_info):
-    # 检测到 Tier 变化但跳过本次压测时，只更新 Tier 字段，不要用空统计覆盖上一次真实压测的数据
+    # 检测到 Tier 变化但跳过本次运行时，只更新 Tier 字段，不要用空统计覆盖上一次真实运行的数据
     fleet_path = os.path.join(results_root, "fleet_index.csv")
     if not os.path.exists(fleet_path):
         return
@@ -625,8 +625,8 @@ async def run(args):
                     print(
                         f"[{args.label}] 检测到配额 Tier 发生变化：{last_tier} -> {start_tier_info['tier']}！"
                         f"请先去 Azure Foundry 门户把 {args.model} 这个部署的 TPM 配额调整到新 Tier 的上限，"
-                        f"确认调整完成后重新运行本脚本即可继续压测（也可以加 --force 跳过这次提醒直接压测）。"
-                        f"本次已跳过压测，未发送任何请求，不产生费用。",
+                        f"确认调整完成后重新运行本脚本即可（也可以加 --force 跳过这次提醒直接运行）。"
+                        f"本次已跳过，未发送任何请求，不产生费用。",
                         flush=True,
                     )
                     update_fleet_tier_only(results_root, subscription_id, start_tier_info)
@@ -768,7 +768,7 @@ async def run_all(configs):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Azure OpenAI/Foundry 并发压测与 Token/费用统计工具")
+    parser = argparse.ArgumentParser(description="Foundry Quota Booster：Azure Foundry 配额 Tier 自动提升工具")
     parser.add_argument("--prompt-file", default=os.path.join(SCRIPT_DIR, "prompt.txt"))
     parser.add_argument("--concurrency", type=int, default=35, help="CSV 中某行留空时使用的默认并发 worker 数")
     parser.add_argument("--duration", type=float, default=3600, help="CSV 中某行留空时使用的默认运行时长（秒）")
@@ -804,7 +804,7 @@ def main():
     parser.add_argument(
         "--force",
         action="store_true",
-        help="检测到配额 Tier 相比上次记录发生变化时，仍强制按当前并发继续压测（默认会跳过本次并提示先去调整 Foundry 的 TPM）",
+        help="检测到配额 Tier 相比上次记录发生变化时，仍强制按当前并发继续运行（默认会跳过本次并提示先去调整 Foundry 的 TPM）",
     )
     args = parser.parse_args()
 
@@ -820,7 +820,7 @@ def main():
     if not configs:
         print(f"{args.accounts_file} 中没有有效的账号行", file=sys.stderr)
         sys.exit(1)
-    print(f"从 {args.accounts_file} 读取到 {len(configs)} 个账号，开始并发压测...")
+    print(f"从 {args.accounts_file} 读取到 {len(configs)} 个账号，开始运行...")
     asyncio.run(run_all(configs))
 
 

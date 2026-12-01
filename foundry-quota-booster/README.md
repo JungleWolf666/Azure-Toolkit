@@ -1,6 +1,8 @@
-# quota_booster —— Azure Foundry 配额 Tier 提升工具
+# Foundry Quota Booster
 
-[English version](README_EN.md)
+**Azure Foundry 配额 Tier 自动提升工具**
+
+中文 | [English](README_EN.md)
 
 对指定模型部署持续发起并发请求，把 Token 吞吐维持在当前配额 Tier 的上限附近，为 Azure 基于消费趋势的自动 Tier 升级积累用量。每次运行会记录 Token 用量、状态码分布、预估费用和当前 Tier，并自动统计每一级 Tier 花了多少天和费用。
 
@@ -114,23 +116,23 @@ VM 需要在 Azure 门户或 Azure CLI 中自行创建；`setup_vm.sh` 只负责
 
 ```bash
 # 本机：上传
-scp -i <key> -r quota_booster azureuser@<IP>:~/
+scp -i <key> -r foundry-quota-booster azureuser@<IP>:~/
 
 # VM：首次准备
 ssh -i <key> azureuser@<IP>
-cd ~/quota_booster && bash setup_vm.sh --with-az
+cd ~/foundry-quota-booster && bash setup_vm.sh --with-az
 nano accounts.csv
 exit                                   # 重新登录使配置生效
 
 # VM：每次运行
 ssh -i <key> azureuser@<IP>
 tmux new -s qb                         # 断线后用 tmux attach -t qb 重新查看
-cd ~/quota_booster && source .venv/bin/activate
+cd ~/foundry-quota-booster && source .venv/bin/activate
 python quota_booster.py                # Ctrl+B 再按 D 离开会话，运行不受影响
 ```
 
 - **查询 Tier**：在 VM 上执行 `az login --use-device-code`；如果被条件访问策略阻止，可为 VM 开启系统分配的托管标识、授予订阅"读者"角色，然后改用 `az login --identity`。
-- **取回结果**：`scp -i <key> -r azureuser@<IP>:~/quota_booster/results ./results_vm`。从本地换到 VM 时，把本地的 `results/` 目录也上传到 VM 的 `quota_booster` 目录下，统计会接着记录。
+- **取回结果**：`scp -i <key> -r azureuser@<IP>:~/foundry-quota-booster/results ./results_vm`。从本地换到 VM 时，把本地的 `results/` 目录也上传到 VM 的 `foundry-quota-booster` 目录下，统计会接着记录。
 - **节省费用**：每次运行结束后在门户中**停止（解除分配）** VM，停止后不收取计算费用。
 
 ## 7. 模型选择

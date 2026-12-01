@@ -6,9 +6,9 @@ A collection of Azure scripts and tools. Each subfolder is a self-contained proj
 
 ## 项目 / Projects
 
-| 项目 / Project | 说明 / Description |
-|---|---|
-| [foundry-quota-booster](foundry-quota-booster/) | 持续把 Azure Foundry 模型部署的 Token 吞吐维持在当前配额 Tier 上限附近，推动订阅自动升级 Tier，并记录每一级的天数、Token 和费用。 / Keeps an Azure Foundry deployment near its quota-tier TPM limit to drive automatic tier upgrades, and records days, tokens and cost per tier. |
+| 项目 / Project | 说明 | Description |
+|---|---|---|
+| [Foundry Quota Booster](foundry-quota-booster/) | 把 Azure Foundry 模型部署的用量维持在当前配额 Tier 上限附近，推动订阅自动升级 Tier，并记录每一级的天数、Token 和费用。 | Keeps an Azure Foundry deployment near its quota-tier limit to drive automatic tier upgrades, and records days, tokens and cost per tier. |
 
 ## 相关仓库 / Related repositories
 

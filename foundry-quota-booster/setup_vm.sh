@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 在全新的 Ubuntu 22.04/24.04 Azure VM 上一次性准备 quota_booster 运行环境：
+# 在全新的 Ubuntu 22.04/24.04 Azure VM 上一次性准备 Foundry Quota Booster 运行环境：
 #   bash setup_vm.sh            # 安装 Python 虚拟环境、依赖、tmux，并调高文件句柄上限
 #   bash setup_vm.sh --with-az  # 同时安装 Azure CLI（用于查询配额 Tier，之后需执行 az login --use-device-code）
 set -euo pipefail

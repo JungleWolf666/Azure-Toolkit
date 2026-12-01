@@ -1,8 +1,10 @@
-# quota_booster — Azure Foundry Quota Tier Booster
+# Foundry Quota Booster
 
-[中文版](README.md)
+**Automatic quota tier upgrades for Azure Foundry**
 
-`quota_booster` sends sustained concurrent requests to a model deployment so that token throughput stays close to the limit of the subscription's current quota tier. This builds up the usage that Azure's automatic tier upgrade evaluates. Every run records token usage, status codes, estimated cost and the current tier, and the tool automatically reports how many days and how much spend each tier took.
+[中文](README.md) | English
+
+Foundry Quota Booster sends sustained concurrent requests to a model deployment so that token throughput stays close to the limit of the subscription's current quota tier. This builds up the usage that Azure's automatic tier upgrade evaluates. Every run records token usage, status codes, estimated cost and the current tier, and the tool automatically reports how many days and how much spend each tier took.
 
 > Azure decides tier upgrades based on consumption trends over a longer period, agreement type and payment history. **A single run does not guarantee an immediate upgrade**; expect to keep usage high for several consecutive days.
 
@@ -114,23 +116,23 @@ Create the VM yourself in the Azure portal or with the Azure CLI; `setup_vm.sh` 
 
 ```bash
 # Local: upload
-scp -i <key> -r quota_booster azureuser@<IP>:~/
+scp -i <key> -r foundry-quota-booster azureuser@<IP>:~/
 
 # VM: first-time setup
 ssh -i <key> azureuser@<IP>
-cd ~/quota_booster && bash setup_vm.sh --with-az
+cd ~/foundry-quota-booster && bash setup_vm.sh --with-az
 nano accounts.csv
 exit                                   # log in again so the settings take effect
 
 # VM: each run
 ssh -i <key> azureuser@<IP>
 tmux new -s qb                         # after a disconnect: tmux attach -t qb
-cd ~/quota_booster && source .venv/bin/activate
+cd ~/foundry-quota-booster && source .venv/bin/activate
 python quota_booster.py                # Ctrl+B then D to detach; the run continues
 ```
 
 - **Tier query**: run `az login --use-device-code` on the VM. If Conditional Access blocks it, enable the VM's system-assigned managed identity, grant it Reader on the subscription, and use `az login --identity`.
-- **Fetch results**: `scp -i <key> -r azureuser@<IP>:~/quota_booster/results ./results_vm`. When moving from local to a VM, upload your local `results/` folder into the VM's `quota_booster` folder as well so the statistics continue.
+- **Fetch results**: `scp -i <key> -r azureuser@<IP>:~/foundry-quota-booster/results ./results_vm`. When moving from local to a VM, upload your local `results/` folder into the VM's `foundry-quota-booster` folder as well so the statistics continue.
 - **Save cost**: **stop (deallocate)** the VM in the portal after each run; a deallocated VM incurs no compute charges.
 
 ## 7. Model choice
