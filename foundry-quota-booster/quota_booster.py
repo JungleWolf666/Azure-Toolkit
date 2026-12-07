@@ -38,7 +38,9 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 # 不同客户的合同折扣/地区/Data Zone 部署可能不同，请按实际账单核实。
 PRICE_TABLE = {
     "gpt-5.4-mini": {"input": 0.75, "output": 4.50},
-    # 联网查价对这几个模型的 meterName 命名匹配不上（1K vs 1M 口径、legacy 命名等），固定用官方定价页/Retail API 兜底。
+    # gpt-5-nano：实测 Azure Retail Prices API 对 "Foundry Models" + "nano" 的组合查询偶发返回空结果集
+    # （同一请求反复测试时好时坏，判断是服务端分片/索引不一致，非本脚本的匹配逻辑问题），已加重试但不保证必中，
+    # 这里的回退单价已核对线上目录数据，可放心使用。
     "gpt-5-nano": {"input": 0.05, "cached_input": 0.005, "output": 0.40},
     "gpt-4.1-nano": {"input": 0.10, "cached_input": 0.025, "output": 0.40},
     "gpt-5.4-nano": {"input": 0.20, "output": 1.25},
@@ -48,6 +50,7 @@ CACHED_INPUT_FALLBACK_RATIO = 0.1
 
 RETAIL_PRICES_API = "https://prices.azure.com/api/retail/prices"
 _price_lookup_cache = {}
+_price_lookup_locks = {}
 
 
 def _retail_price_keyword(model):
@@ -58,51 +61,89 @@ def _retail_price_keyword(model):
     return name.replace("-", " ").strip()
 
 
-def _normalize_meter(text):
-    return "".join(text.lower().split())
+# meterName 里各家族/批次的缩写并不统一（如 gpt-5-nano 用 "Inpt"/"outpt"/"Glbl"，
+# 旧模型用 "Inp"/"Opt"/"Gl"），这里按单词匹配而不是固定拼死某一种缩写，避免再次对不上。
+_EXCLUDE_METER_WORDS = {"batch", "dzone", "dz", "ft", "flex", "training", "hosting", "reserved", "ptu"}
+_CACHED_WORDS = {"cchd", "cached", "cd"}
+_INPUT_WORDS = {"inp", "inpt", "input"}
+_OUTPUT_WORDS = {"opt", "outp", "outpt", "output"}
+_GLOBAL_WORDS = {"gl", "glbl", "global"}
+
+
+def _classify_meter(meter_name, model_keyword):
+    # 返回 "input" / "cached_input" / "output"，匹配不上（错误模型、批量、DataZone、微调等变体）则返回 None
+    words = set(meter_name.lower().replace("-", " ").split())
+    model_words = set(model_keyword.lower().replace("-", " ").split())
+    if not model_words.issubset(words) or words & _EXCLUDE_METER_WORDS or not words & _GLOBAL_WORDS:
+        return None
+    is_cached = bool(words & _CACHED_WORDS)
+    if words & _INPUT_WORDS:
+        return "cached_input" if is_cached else "input"
+    if words & _OUTPUT_WORDS:
+        return "output"
+    return None
+
+
+def _price_per_million(price, unit_of_measure):
+    unit = (unit_of_measure or "").strip().lower()
+    if unit.startswith("1k"):
+        return float(price) * 1000
+    return float(price)
 
 
 async def fetch_retail_price(session, model):
-    # 返回 {"input":..,"output":..} 或 None（查询失败/未找到匹配项时），结果按 model 缓存在进程内
-    if model in _price_lookup_cache:
-        return _price_lookup_cache[model]
+    # 多个订阅同时启动时，同一模型只查一次，避免并发重复请求 Retail Prices API
+    lock = _price_lookup_locks.setdefault(model, asyncio.Lock())
+    async with lock:
+        if model not in _price_lookup_cache:
+            _price_lookup_cache[model] = await _fetch_retail_price_uncached(session, model)
+    return _price_lookup_cache[model]
 
+
+async def _fetch_retail_price_uncached(session, model):
+    # 返回 {"input":..,"output":..,"cached_input":..(可选)} 或 None（查询失败/未找到匹配项时）
     keyword = _retail_price_keyword(model)
-    target_input = _normalize_meter(f"{keyword} inp gl 1m tokens")
-    target_output = _normalize_meter(f"{keyword} opt gl 1m tokens")
-    filter_expr = (
-        "serviceName eq 'Foundry Models' and "
-        f"(contains(meterName, '{keyword} Inp Gl') or contains(meterName, '{keyword} inp Gl') or "
-        f"contains(meterName, '{keyword} Opt Gl') or contains(meterName, '{keyword} opt Gl'))"
-    )
-    url = f"{RETAIL_PRICES_API}?api-version=2023-01-01-preview&$filter={filter_expr}"
+    # Azure Retail Prices API 的 contains 区分大小写；不同模型目录采用不同大小写，依次尝试。
+    keywords = list(dict.fromkeys((keyword.title(), keyword)))
+    result = None
+    for search_keyword in keywords:
+        filter_expr = f"serviceName eq 'Foundry Models' and contains(meterName, '{search_keyword}')"
+        url = f"{RETAIL_PRICES_API}?api-version=2023-01-01-preview&$filter={filter_expr}"
 
-    input_price = None
-    output_price = None
-    try:
-        async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
-            if resp.status != 200:
-                _price_lookup_cache[model] = None
-                return None
-            data = await resp.json(content_type=None)
-    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
-        _price_lookup_cache[model] = None
-        return None
+        for attempt in range(3):
+            try:
+                async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                    data = await resp.json(content_type=None) if resp.status == 200 else None
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+                data = None
 
-    for item in data.get("Items", []):
-        meter = _normalize_meter(item.get("meterName", ""))
-        price = item.get("retailPrice")
-        if price is None:
-            continue
-        if meter == target_input and input_price is None:
-            input_price = price
-        elif meter == target_output and output_price is None:
-            output_price = price
-        if input_price is not None and output_price is not None:
+            if data:
+                input_price = cached_input_price = output_price = None
+                for item in data.get("Items", []):
+                    price = item.get("retailPrice")
+                    if price is None:
+                        continue
+                    kind = _classify_meter(item.get("meterName", ""), keyword)
+                    price = _price_per_million(price, item.get("unitOfMeasure"))
+                    if kind == "input" and input_price is None:
+                        input_price = price
+                    elif kind == "cached_input" and cached_input_price is None:
+                        cached_input_price = price
+                    elif kind == "output" and output_price is None:
+                        output_price = price
+
+                if input_price is not None and output_price is not None:
+                    result = {"input": input_price, "output": output_price}
+                    if cached_input_price is not None:
+                        result["cached_input"] = cached_input_price
+                    break
+
+            if attempt < 2:
+                await asyncio.sleep(1.5)
+
+        if result is not None:
             break
 
-    result = {"input": input_price, "output": output_price} if input_price is not None and output_price is not None else None
-    _price_lookup_cache[model] = result
     return result
 
 
@@ -175,6 +216,68 @@ def describe_upgrade(tier_info):
     if when:
         text += f"，最早生效时间 {format_time(when)}"
     return text
+
+
+TIER_COLUMNS = ("current_tier", "next_tier", "upgrade_status", "upgrade_date_utc")
+UNCHECKED = "Unchecked"  # 新增订阅或查询失败时的固定占位文字，便于一眼识别"尚未查到"
+
+
+def has_upgrade_eligibility(tier_info):
+    # 已拿到下一级 Tier 的升级资格；Azure 会在 upgrade_date 之后自动升级，无需继续冲刺
+    return bool(tier_info and tier_info.get("next_tier") and tier_info.get("upgrade_status") == "Available")
+
+
+def tier_columns_values(tier_info):
+    # 写入 accounts CSV 的四列文本；查询失败返回 None，表示不覆盖 CSV 里原有的值
+    if not tier_info:
+        return None
+    next_tier = tier_info.get("next_tier")
+    upgrade_at = parse_azure_time(tier_info.get("upgrade_date"))
+    return {
+        "current_tier": tier_info.get("tier") or UNCHECKED,
+        "next_tier": next_tier or "None",
+        "upgrade_status": (tier_info.get("upgrade_status") or "Unknown") if next_tier else "None",
+        # 与 README 约定一致：时间一律 UTC 带 Z；有下一级但拿不到时间写 Unknown
+        "upgrade_date_utc": (upgrade_at.strftime("%Y-%m-%dT%H:%M:%SZ") if upgrade_at else "Unknown") if next_tier else "None",
+    }
+
+
+def write_tier_columns(path, row_values):
+    # row_values: {数据行序号（从 0 起，不含表头）: tier_columns_values 的结果或 None}。
+    # 四列固定放在 subscription 之后；空单元格补 UNCHECKED；其余内容、BOM、换行和文件权限原样保留
+    with open(path, "rb") as f:
+        raw = f.read()
+    has_bom = raw.startswith(b"\xef\xbb\xbf")
+    line_end = "\r\n" if b"\r\n" in raw else "\n"
+    with open(path, "r", newline="", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        original_fields = list(reader.fieldnames or [])
+        rows = list(reader)
+    if not original_fields:
+        return
+    rest = [name for name in original_fields if name not in TIER_COLUMNS]
+    # 固定把 name、subscription 排在最前，其后依次是三个 Tier 列，再接其余列
+    lead = [name for name in ("name", "subscription") if name in rest]
+    rest = [name for name in rest if name not in lead]
+    fields = lead + list(TIER_COLUMNS) + rest
+    changed = fields != original_fields
+    for index, row in enumerate(rows):
+        values = row_values.get(index) or {}
+        for column in TIER_COLUMNS:
+            current = (row.get(column) or "").strip()
+            new_value = values.get(column) or current or UNCHECKED
+            if row.get(column) != new_value:
+                row[column] = new_value
+                changed = True
+    if not changed:
+        return
+    tmp_path = f"{path}.tmp"
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, os.stat(path).st_mode & 0o777)
+    with os.fdopen(fd, "w", newline="", encoding="utf-8-sig" if has_bom else "utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore", lineterminator=line_end)
+        writer.writeheader()
+        writer.writerows(rows)
+    os.replace(tmp_path, path)
 
 
 NONCE_MARK = "@@QB_NONCE@@"
@@ -583,6 +686,25 @@ def record_tier_transition(results_dir, results_root, subscription_id, label, mo
 
 
 
+def detect_tier_change(args, tier_info):
+    # 与 fleet_index.csv 中上次记录的 Tier 对比；有变化时记录上一级 Tier 的升级统计并提醒调高部署 TPM
+    subscription_id = getattr(args, "subscription_id", None) or args.label
+    results_root = getattr(args, "results_root", args.results_dir)
+    last_tier = read_last_known_tier(results_root, subscription_id)
+    if not last_tier or last_tier == tier_info["tier"]:
+        return False
+    record_tier_transition(
+        args.results_dir, results_root, subscription_id, args.label, args.model,
+        last_tier, tier_info["tier"], tier_info,
+    )
+    print(
+        f"[{args.label}] 检测到配额 Tier 发生变化：{last_tier} -> {tier_info['tier']}！"
+        f"请先去 Azure Foundry 门户把 {args.model} 这个部署的 TPM 配额调整到新 Tier 的上限。",
+        flush=True,
+    )
+    return True
+
+
 async def run(args, stop_event):
     with open(args.prompt_file, "r", encoding="utf-8") as f:
         prompt = f.read()
@@ -604,29 +726,21 @@ async def run(args, stop_event):
 
     start_tier_info = None
     if not args.no_tier_check:
-        # 开始前先查一次，方便根据订阅当前所在 Tier（不一定是 Tier1）决定这次该跑多大并发
-        start_tier_info = await loop.run_in_executor(None, fetch_quota_tier, subscription_id)
+        # 开始前先查一次，方便根据订阅当前所在 Tier（不一定是 Tier1）决定这次该跑多大并发；run_all 预检已查到的结果直接复用
+        start_tier_info = getattr(args, "preloaded_tier_info", None) or await loop.run_in_executor(
+            None, fetch_quota_tier, subscription_id
+        )
         if start_tier_info:
             print(f"[{args.label}] 开始前配额 Tier: {start_tier_info['tier']}", flush=True)
             print(f"[{args.label}] {describe_upgrade(start_tier_info)}", flush=True)
-            results_root = getattr(args, "results_root", args.results_dir)
-            last_tier = read_last_known_tier(results_root, subscription_id)
-            if last_tier and last_tier != start_tier_info["tier"]:
-                # 不管是否 --force 跳过，只要检测到变化就记一笔 Tier 变迁日志，方便统计每个 Tier 花了几天/多少钱/多少token
-                record_tier_transition(
-                    args.results_dir, results_root, subscription_id, args.label, args.model,
-                    last_tier, start_tier_info["tier"], start_tier_info,
+            if detect_tier_change(args, start_tier_info) and not getattr(args, "force", False):
+                print(
+                    f"[{args.label}] 确认调整完成后重新运行本脚本即可（也可以加 --force 跳过这次提醒直接运行）。"
+                    f"本次已跳过，未发送任何请求，不产生费用。",
+                    flush=True,
                 )
-                if not getattr(args, "force", False):
-                    print(
-                        f"[{args.label}] 检测到配额 Tier 发生变化：{last_tier} -> {start_tier_info['tier']}！"
-                        f"请先去 Azure Foundry 门户把 {args.model} 这个部署的 TPM 配额调整到新 Tier 的上限，"
-                        f"确认调整完成后重新运行本脚本即可（也可以加 --force 跳过这次提醒直接运行）。"
-                        f"本次已跳过，未发送任何请求，不产生费用。",
-                        flush=True,
-                    )
-                    update_fleet_tier_only(results_root, subscription_id, start_tier_info)
-                    return
+                update_fleet_tier_only(getattr(args, "results_root", args.results_dir), subscription_id, start_tier_info)
+                return
         else:
             print(f"[{args.label}] 开始前查询配额 Tier 失败（需本机已 az login 且订阅ID正确）", flush=True)
 
@@ -767,12 +881,13 @@ def load_accounts_csv(path, defaults):
                 no_price_lookup=defaults.no_price_lookup,
                 no_tier_check=defaults.no_tier_check,
                 force=defaults.force,
+                csv_row_index=line_no - 2,
             )
             configs.append(cfg)
     return configs
 
 
-async def run_all(configs):
+async def run_all(configs, accounts_file=None, include_eligible=False):
     # 所有账号共用一个停止信号：信号处理器每个事件循环只能注册一个，按账号各自注册会只生效最后一个
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -781,10 +896,47 @@ async def run_all(configs):
             loop.add_signal_handler(sig, stop_event.set)
         except NotImplementedError:
             pass  # Windows 上不支持 add_signal_handler
+
+    configs = await precheck_upgrade_eligibility(configs, loop, accounts_file, include_eligible)
+    if not configs:
+        print("所有订阅都已具备升级资格或无需运行，本次没有发送任何请求，不产生费用。")
+        return
     results = await asyncio.gather(*(run(cfg, stop_event) for cfg in configs), return_exceptions=True)
     for cfg, result in zip(configs, results):
         if isinstance(result, BaseException):
             print(f"[{cfg.label}] 运行出错（其他账号不受影响）: {result!r}", file=sys.stderr)
+
+
+async def precheck_upgrade_eligibility(configs, loop, accounts_file, include_eligible):
+    # 运行前并发查询各订阅的 Tier 和升级资格：把状态回写到 CSV 的 upgrade_status 列，
+    # 已具备升级资格（Available）的订阅默认跳过，不发请求、不产生费用
+    if any(getattr(cfg, "no_tier_check", False) for cfg in configs):
+        return configs
+    infos = await asyncio.gather(
+        *(loop.run_in_executor(None, fetch_quota_tier, cfg.subscription_id) for cfg in configs)
+    )
+    if accounts_file:
+        updates = {cfg.csv_row_index: tier_columns_values(info) for cfg, info in zip(configs, infos)}
+        try:
+            write_tier_columns(accounts_file, updates)
+        except OSError as exc:
+            print(f"更新 {accounts_file} 的 {'/'.join(TIER_COLUMNS)} 列失败（不影响运行）: {exc}", file=sys.stderr)
+
+    to_run = []
+    for cfg, info in zip(configs, infos):
+        if has_upgrade_eligibility(info) and not include_eligible:
+            # 升级后紧接着就可能拿到下一级资格；跳过运行也要记录这次 Tier 变化，否则升级统计会漏掉
+            if detect_tier_change(cfg, info):
+                update_fleet_tier_only(cfg.results_root, cfg.subscription_id, info)
+            print(
+                f"[{cfg.label}] 已具备升级资格，本次跳过（未发送任何请求，不产生费用）：{describe_upgrade(info)}"
+                f"。如需继续冲刺，加 --include-eligible 运行。",
+                flush=True,
+            )
+            continue
+        cfg.preloaded_tier_info = info
+        to_run.append(cfg)
+    return to_run
 
 
 def main():
@@ -826,6 +978,11 @@ def main():
         action="store_true",
         help="检测到配额 Tier 相比上次记录发生变化时，仍强制按当前并发继续运行（默认会跳过本次并提示先去调整 Foundry 的 TPM）",
     )
+    parser.add_argument(
+        "--include-eligible",
+        action="store_true",
+        help="已具备升级资格（Available）的订阅默认会被跳过；加上此开关则仍然继续冲刺（例如过了最早生效时间仍未升级时）",
+    )
     args = parser.parse_args()
 
     if not os.path.exists(args.prompt_file):
@@ -841,7 +998,7 @@ def main():
         print(f"{args.accounts_file} 中没有有效的账号行", file=sys.stderr)
         sys.exit(1)
     print(f"从 {args.accounts_file} 读取到 {len(configs)} 个账号，开始运行...")
-    asyncio.run(run_all(configs))
+    asyncio.run(run_all(configs, args.accounts_file, args.include_eligible))
 
 
 if __name__ == "__main__":

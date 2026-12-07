@@ -18,6 +18,7 @@ Foundry Quota Booster sends sustained concurrent requests to a model deployment 
 | `requirements.txt` | Python dependencies |
 | `CHANGELOG.md` | Version history |
 | `setup_vm.sh` | Optional; only for running on an Azure Ubuntu VM (see section 6), not needed for local runs |
+| `tools/check_tiers.py` | Optional; read-only check of the current tier of every subscription in `accounts.csv` (or another CSV). Sends no inference requests and costs nothing; see section 3.1 |
 
 ## 2. Prerequisites
 
@@ -42,12 +43,16 @@ One row per subscription / Foundry resource. All rows run at the same time, inde
 - **One tenant per `accounts.csv`**: put only subscriptions from the same tenant in one file, and sign in to that tenant first with `az login --tenant <tenant-id>`. Prepare a separate CSV for each tenant and run them separately.
 - **One row per subscription**: deployments in the same subscription and region share the TPM quota, and tier records are kept per subscription. The script warns about duplicate subscriptions and skips rows whose subscription and `name` are both duplicated.
 - **Resources add up**: all rows run in one process, so upload bandwidth and CPU are the sum of all rows (see section 5). For example, three Tier 3 subscriptions at once need roughly the bandwidth of one Tier 5. With many subscriptions, run on an Azure VM or split them into several CSV files on different machines.
-- **When running several script processes at the same time**, give each process its own `--results-dir`, e.g. `python3 quota_booster.py --accounts-file accounts_01.csv --results-dir results/group01`. Processes writing to the same `results/` overwrite each other's summary files.
+- **When running several script processes at the same time**, give each process its own `--results-dir`, e.g. `python3 quota_booster.py --accounts-file accounts_01.csv --results-dir results/group01`. Processes writing to the same `results/` overwrite each other's summary files (`fleet_index.csv` and so on). **If you run one CSV at a time (never two processes at once)**, sharing the default `results/` is safe and `--results-dir` is not needed: each account already has its own subfolder named after its name and subscription ID prefix.
 
 | Column | Description |
 |---|---|
+| `name` | Subscription alias, used in the result folder name; recommended |
 | `subscription` | Azure subscription ID (used to query the tier) |
-| `name` | Optional alias, used in the result folder name |
+| `current_tier` | Current tier of the subscription, **written back by the script; no need to fill in**, e.g. `Tier 2` |
+| `next_tier` | Next tier; `None` means no next-tier information |
+| `upgrade_status` | Upgrade eligibility, **written back by the script**: `Available` = eligible for the upgrade; `None` = no next-tier eligibility; `Unknown` = next tier known but status unknown. Subscriptions marked `Available` are skipped (see below) |
+| `upgrade_date_utc` | Earliest effective time of the next tier, **written back by the script**, in UTC with a trailing Z (e.g. `2026-12-07T09:16:59Z`); `None` when there is no next tier |
 | `base_url` | `https://<resource-name>.openai.azure.com/openai/v1` |
 | `api_key` | API key of the resource |
 | `model` | Model **deployment name** |
@@ -56,12 +61,43 @@ One row per subscription / Foundry resource. All rows run at the same time, inde
 | `max_tokens` | Output limit per request; default 100 (recommended) |
 | `prompt_repeat` | Repeat `prompt.txt` N times as input; default 10 (recommended, about 8K input) |
 
+> Columns are read by **name**, so their order does not matter. The four columns `current_tier`, `next_tier`, `upgrade_status` and `upgrade_date_utc` are kept right after `name` and `subscription`: if an older file lacks them, the first run adds them there. **For a new subscription you can leave these columns empty or write `Unchecked`**; empty cells are filled with `Unchecked` ("not queried yet"), replaced by real values once queried, and left unchanged if a query fails. They only hold the **latest snapshot**; the per-run history stays in `tier_log.csv` in the results folder (also used for the per-tier days and cost report, so do not delete it). Per-row `concurrency` and `duration` in the CSV take precedence over the command-line options, which only apply when the CSV cell is empty.
+
 ```csv
-subscription,name,base_url,api_key,model,concurrency,duration,max_tokens,prompt_repeat
-00000000-0000-0000-0000-000000000000,team-a,https://my-res.openai.azure.com/openai/v1,<api-key>,gpt-5-nano,35,3600,100,10
+name,subscription,current_tier,next_tier,upgrade_status,upgrade_date_utc,base_url,api_key,model,concurrency,duration,max_tokens,prompt_repeat
+team-a,00000000-0000-0000-0000-000000000000,Unchecked,Unchecked,Unchecked,Unchecked,https://my-res.openai.azure.com/openai/v1,<api-key>,gpt-5-nano,35,3600,100,10
 ```
 
 > `accounts.csv` contains plaintext keys. Do not share it; consider `chmod 600 accounts.csv`. Delete the test resource or rotate the keys when finished.
+
+**Subscriptions that are already eligible are skipped automatically**: before each run the script queries the tier of all subscriptions in parallel, writes the result back to the four columns above, and **skips subscriptions whose status is `Available`** (no requests, no cost). Azure upgrades them automatically after the earliest effective time, so further boosting is not needed (observed: pausing after eligibility still upgraded on time). Eligibility for the next tier can appear right after an upgrade, so the subscription keeps being skipped; the script still records the tier change (`tier_transitions.csv`) and reminds you to raise the deployment TPM. If a subscription has not been upgraded after its earliest effective time, add `--include-eligible` to keep boosting it:
+
+```bash
+python quota_booster.py --accounts-file accounts_tier3.csv --include-eligible
+```
+
+> Only these four columns are rewritten; everything else and the file permissions are preserved. A failed write (e.g. the file is locked) only prints a warning. Subscriptions whose query fails (e.g. `az` not signed in) are not skipped and their existing values are kept.
+
+### 3.1 Splitting accounts.csv by tier (many subscriptions on different tiers)
+
+With many subscriptions on different tiers, avoid putting them all into one `accounts.csv`: recommended concurrency differs a lot per tier (section 5) and mixing them makes them compete for bandwidth (section 5.2). Recommended:
+
+1. **Split into one CSV per tier** with descriptive names, e.g. `accounts_tier1.csv`, `accounts_tier2.csv`, `accounts_tier3.csv`.
+2. **Pick the file with `--accounts-file`** and run one tier at a time:
+   ```bash
+   python quota_booster.py --accounts-file accounts_tier1.csv
+   ```
+3. **On a VM, name the tmux session after the CSV** so you can tell them apart and reattach:
+   ```bash
+   tmux new -s tier1
+   python quota_booster.py --accounts-file accounts_tier1.csv
+   # Ctrl+B then D to detach; reattach with tmux attach -t tier1
+   ```
+4. **Check the grouping with `tools/check_tiers.py` first**, especially for subscriptions that just became eligible but have not changed tier yet; they are easily put into the next tier's file by mistake (concurrency must follow the **current** tier, not the target tier):
+   ```bash
+   ./.venv/bin/python tools/check_tiers.py accounts_tier1.csv
+   ```
+5. **Grant the managed identity access as you add subscriptions**: when the VM queries tiers with a managed identity (section 6.1), new subscriptions have no access until you add a role assignment; all CSV files share the same VM identity.
 
 ## 4. Running
 
@@ -84,7 +120,8 @@ Common options:
 | `--accounts-file` | Configuration file, default `./accounts.csv` |
 | `--cache-bust` | Disable prompt caching (caching is on by default and costs about 1/5) |
 | `--force` | Run with the current settings even right after a tier change (by default the run is skipped with a reminder to raise TPM) |
-| `--no-tier-check` | Do not query the tier |
+| `--no-tier-check` | Do not query the tier (also disables skipping eligible subscriptions) |
+| `--include-eligible` | Keep boosting subscriptions that are already eligible (`Available`), which are skipped by default |
 | `--no-price-lookup` | Use built-in prices only |
 
 ## 5. Recommended settings per tier (gpt-5-nano, GlobalStandard)
@@ -105,6 +142,29 @@ Use `prompt_repeat=10`, `max_tokens=100` and `duration=3600` for every tier; onl
 - Costs are estimates with caching on; the Azure bill is authoritative.
 - When running locally, the main limit is **upload bandwidth**: about 27 Mbps for Tier 3, 55 Mbps for Tier 4, 90 Mbps for Tier 5 and 135 Mbps for Tier 6, plus 20–30% headroom. Do not route traffic through a proxy.
 
+### 5.1 Boosting several subscriptions at once (example: 10 subscriptions)
+
+The table above is for **one subscription**. When `accounts.csv` holds several subscriptions running in one process, total concurrency and bandwidth are the **sum over all subscriptions** (see "Resources add up" in section 3). Example for 10 subscriptions on the same tier:
+
+| 10 subscriptions on | Total concurrency | Total target TPM | Estimated bandwidth (incl. 20–30% headroom) | Where to run |
+|---|---:|---:|---:|---|
+| 10 × Tier 1 | 350 | 50M | ~36–39 Mbps | Local computer (ordinary broadband; tested) |
+| 10 × Tier 2 | 1100 | 160M | ~115–125 Mbps | Local gigabit / leased line, or Azure VM |
+| 10 × Tier 3 | 3000 | 460M | ~330–360 Mbps | Azure VM recommended |
+| 10 × Tier 4 | 6000 | 900M | ~650–700 Mbps | Azure VM |
+| 10 × Tier 5 | 10000 | 1500M | ~1.1–1.2 Gbps | Split across several Azure VMs |
+| 10 × Tier 6 | 15000 | 2250M | ~1.6–1.8 Gbps | Split across several Azure VMs |
+
+How to scale: total concurrency = per-subscription concurrency × number of subscriptions; total target TPM = per-subscription TPM × number of subscriptions; bandwidth ≈ 0.6 Mbps per 1M target TPM (same ratio as the single-subscription figures above). For other counts, scale proportionally; for example 17 Tier 1 subscriptions ≈ 595 concurrency, 85M target TPM, ~61–66 Mbps.
+
+### 5.2 Quick check: local computer or Azure VM
+
+1. **Measure your real upload bandwidth**: `networkQuality` on macOS, or `speedtest-cli` elsewhere. Do not measure with a proxy (e.g. V2Ray) on; it lowers the result and can also break the script's DNS resolution.
+2. **Estimate the total bandwidth for this run** from the table or formula in 5.1.
+3. **Compare**: if the requirement exceeds **70%** of your measured upload bandwidth, or the mix includes many Tier 3+ subscriptions, use an Azure VM. Overloading a local connection shows up as network errors such as `ConnectionTimeoutError`, `client_request_body_timeout` or `ClientOSError` instead of normal 429 throttling, so you pay without getting the usage.
+4. **Check the file-descriptor limit** (`ulimit -n`): with more than a few hundred total concurrency, the default (usually 256 on macOS, 1024 on Linux) may be too low. Raise it locally if needed; `setup_vm.sh` sets 65535 on the VM.
+5. **Prefer the local computer for low concurrency** (Tier 1/2, few subscriptions) to save the VM time and cost; prefer an Azure VM for Tier 3+ or many subscriptions, which has more bandwidth and file descriptors.
+
 **After each upgrade**:
 
 1. When the output shows "upgrade eligibility: next tier X, status eligible (Available)", the subscription already has the upgrade and will be upgraded automatically after the displayed earliest effective time (the actual time is decided by Azure and may be later). The link in Azure's eligibility email only lets you stay on the current tier; do not click it if you want the upgrade.
@@ -115,7 +175,9 @@ Use `prompt_repeat=10`, `max_tokens=100` and `duration=3600` for every tier; onl
 
 ## 6. Running on an Azure VM (Tier 4 and above)
 
-Create an Ubuntu 24.04 VM **in the same region as the Foundry resource**. **`Standard_D4s_v5`** (4 vCPU / 16 GB) covers Tier 1–6: the script is a single process that depends mainly on single-core speed and network, so more vCPUs help little. Use SSH public-key authentication and allow port 22 only from your own IP.
+Create an Ubuntu 24.04 VM **in the same region as the Foundry resource**. **`Standard_D4s_v5`** (4 vCPU / 16 GB) covers a single subscription on Tier 1–6 and small batches of several subscriptions: the script is a single process that depends mainly on single-core speed and network, so more vCPUs usually help little. Use SSH public-key authentication and allow port 22 only from your own IP.
+
+> **VM size for larger batches**: per section 5.1 bandwidth is rarely the limit (Dv5 NICs offer several Gbps), but a single process handling thousands of concurrent connections has not been fully validated for CPU / event-loop overhead. Up to about 10 subscriptions on the same tier (e.g. 10 × Tier 1/2) usually fit `D4s_v5`; for more subscriptions or higher tiers (e.g. 10 × Tier 3, 3000 concurrency), do a short run with `duration=120` first, and if you see many non-429 network or timeout errors, switch to `Standard_D8s_v5` (8 vCPU).
 
 Create the VM yourself in the Azure portal or with the Azure CLI; `setup_vm.sh` only prepares an existing VM (Python environment, dependencies, tmux, Azure CLI, and a higher file-descriptor limit).
 
@@ -136,9 +198,43 @@ cd ~/foundry-quota-booster && source .venv/bin/activate
 python quota_booster.py                # Ctrl+B then D to detach; the run continues
 ```
 
-- **Tier query**: run `az login --use-device-code` on the VM. If Conditional Access blocks it, enable the VM's system-assigned managed identity, grant it Reader on the subscription, and use `az login --identity`.
+- **Tier query**: run `az login --use-device-code` on the VM. If Conditional Access blocks it (common in enterprise tenants, see section 6.1), sign in with the managed identity instead.
 - **Fetch results**: `scp -i <key> -r azureuser@<IP>:~/foundry-quota-booster/results ./results_vm`. When moving from local to a VM, upload your local `results/` folder into the VM's `foundry-quota-booster` folder as well so the statistics continue.
 - **Save cost**: **stop (deallocate)** the VM in the portal after each run; a deallocated VM incurs no compute charges.
+
+### 6.1 Querying the tier with a managed identity (when `az login --use-device-code` is blocked)
+
+Enterprise tenants often **block the device code flow** with an Entra ID Conditional Access policy (a Microsoft security recommendation against device-code phishing), so `az login --use-device-code` cannot complete. Instead of relaxing the tenant policy, use the VM's **system-assigned managed identity**: an identity bound to the VM that gets tokens locally from the Azure Instance Metadata Service (IMDS) without an interactive sign-in, so the device-code policy does not apply.
+
+> Note: the managed identity is a new, separate principal. It is unrelated to the admin account you use in the portal (even a subscription owner) and has no permissions until you grant it a role.
+
+**One-time setup** (run on your local machine or any terminal signed in with `az login`; nothing to do on the VM):
+
+```bash
+# 1. Find the VM's resource group and name (skip if known)
+az vm list -d --query "[?publicIps=='<VM public IP>'].{resourceGroup:resourceGroup, name:name}" -o table --subscription <VM subscription ID>
+
+# 2. Enable the system-assigned managed identity and note the returned principalId
+az vm identity assign -g <resourceGroup> -n <vmName> --subscription <VM subscription ID>
+
+# 3. Grant that principalId the Reader role on every subscription you boost
+#    (loop for several subscriptions; reading quotaTiers needs only Reader)
+az role assignment create \
+  --assignee-object-id <principalId> \
+  --assignee-principal-type ServicePrincipal \
+  --role Reader \
+  --scope /subscriptions/<subscription ID> \
+  --subscription <subscription ID>
+```
+
+**Each time before querying tiers on the VM**:
+
+```bash
+az login --identity          # completes in seconds, no browser needed
+./.venv/bin/python tools/check_tiers.py
+```
+
+The managed identity does not expire and survives VM restarts; repeat step 3 only when you add subscriptions or replace the VM.
 
 ## 7. Model choice
 
@@ -189,3 +285,5 @@ In the `results/` root:
 | TPM below the limit and no 429 | Raise the concurrency; when running locally check upload bandwidth or use an Azure VM |
 | Tier shown as "unknown" | Azure CLI not signed in, signed in to a different tenant than the subscription's, or no read access to the subscription; the run is not affected |
 | Tier unchanged after a run | Expected; keep running for several days |
+| `error:ClientConnectorDNSError` | Occasional local DNS failures, often caused by a proxy client (e.g. V2Ray) interfering with system DNS; turn the proxy off and retry. A small share (single-digit percent) does not affect the statistics |
+| "Online price lookup failed, using built-in prices" | The Azure Retail Prices API occasionally returns empty results for some models (e.g. `gpt-5-nano`). The script retries 3 times and then uses the built-in `PRICE_TABLE`, so cost estimates stay accurate |

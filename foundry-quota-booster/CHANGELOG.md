@@ -1,5 +1,15 @@
 # Foundry Quota Booster 更新记录 / Changelog
 
+## v1.0.2 - 2026-12-07
+
+已具备升级资格的订阅自动跳过、Tier 状态回写和多订阅运行指引。 / Skip eligible subscriptions, write tier status back to the CSV, and multi-subscription guidance.
+
+- 新增：运行前并发查询所有订阅的 Tier，把 `current_tier`、`next_tier`、`upgrade_status`、`upgrade_date_utc` 四列回写到 `accounts.csv`（旧文件自动补列，文件权限保持不变）。
+- 新增：已具备升级资格（`Available`）的订阅默认跳过，不发请求、不产生费用；`--include-eligible` 可继续冲刺。跳过时仍记录 Tier 变化和上一级的升级统计。
+- 新增：`tools/check_tiers.py`，只读查询 CSV 中所有订阅的 Tier、升级资格和最早生效时间。
+- 改进：在线查价兼容更多计价项命名和 1K/1M 计量单位，失败自动重试，并读取缓存输入单价；多个订阅同时启动时同一模型只查一次。
+- 文档：按 Tier 拆分 CSV、多订阅同时运行的并发与带宽估算、本地或 VM 的判断清单、VM 托管标识配置步骤，以及两条常见问题。
+
 ## v1.0.1 - 2026-12-01
 
 多订阅运行修复。 / Fixes for running multiple subscriptions.

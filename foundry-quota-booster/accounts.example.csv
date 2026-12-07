@@ -1,3 +1,3 @@
-subscription,name,base_url,api_key,model,concurrency,duration,max_tokens,prompt_repeat
-example-sub-1,prod-team-a,https://<resource-name>.openai.azure.com/openai/v1,<api-key>,gpt-5-nano,300,3600,100,10
-example-sub-2,,https://<resource-name-2>.openai.azure.com/openai/v1,<api-key-2>,gpt-5-nano,,,,
+name,subscription,current_tier,next_tier,upgrade_status,upgrade_date_utc,base_url,api_key,model,concurrency,duration,max_tokens,prompt_repeat
+prod-team-a,example-sub-1,Unchecked,Unchecked,Unchecked,Unchecked,https://<resource-name>.openai.azure.com/openai/v1,<api-key>,gpt-5-nano,300,3600,100,10
+,example-sub-2,,,,,https://<resource-name-2>.openai.azure.com/openai/v1,<api-key-2>,gpt-5-nano,,,,

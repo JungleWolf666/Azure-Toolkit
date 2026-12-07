@@ -1,5 +1,7 @@
 # Secrets and credentials
-accounts.csv
+accounts*.csv
+!accounts.example.csv
+*.csv.tmp
 *.pem
 *.key
 *.pfx
@@ -7,7 +9,7 @@ accounts.csv
 .env.*
 
 # Run outputs and local data
-results/
+results*/
 logs/
 backups/
 *.log
