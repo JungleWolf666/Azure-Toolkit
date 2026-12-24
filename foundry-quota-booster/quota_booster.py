@@ -209,7 +209,7 @@ def format_time(dt):
 def describe_upgrade(tier_info):
     next_tier = tier_info.get("next_tier")
     if not next_tier:
-        return "升级资格: 未查询到下一级 Tier 信息（可能已是最高 Tier）"
+        return "升级资格: 未查询到下一级 Tier 信息"
     status = tier_info.get("upgrade_status") or "未知"
     text = f"升级资格: 下一级 {next_tier}，状态 {'已具备升级资格 (Available)' if status == 'Available' else status}"
     when = parse_azure_time(tier_info.get("upgrade_date"))
@@ -223,8 +223,35 @@ UNCHECKED = "Unchecked"  # 新增订阅或查询失败时的固定占位文字�
 
 
 def has_upgrade_eligibility(tier_info):
-    # 已拿到下一级 Tier 的升级资格；Azure 会在 upgrade_date 之后自动升级，无需继续冲刺
+    # 已拿到下一级 Tier 的升级资格；Azure 会在 upgrade_date 之后自动升级，无需继续提额
     return bool(tier_info and tier_info.get("next_tier") and tier_info.get("upgrade_status") == "Available")
+
+
+ELIGIBLE_GRACE_HOURS = 48
+
+
+def upgrade_overdue(tier_info, now=None):
+    # 有资格但已超过最早生效时间 48 小时仍未升级：视为升级卡住，自动恢复提额
+    when = parse_azure_time(tier_info.get("upgrade_date")) if tier_info else None
+    if not when:
+        return False
+    return (now or datetime.now(timezone.utc)) > when + timedelta(hours=ELIGIBLE_GRACE_HOURS)
+
+
+DEFAULT_TARGET_TIER = "Tier 6"
+
+
+def tier_number(tier_name):
+    # "Tier 4" -> 4；无法识别返回 None
+    parts = (tier_name or "").split()
+    if len(parts) == 2 and parts[0].lower() == "tier" and parts[1].isdigit():
+        return int(parts[1])
+    return None
+
+
+def reached_target_tier(tier_info, target_tier):
+    current, target = tier_number(tier_info.get("tier") if tier_info else None), tier_number(target_tier)
+    return current is not None and target is not None and current >= target
 
 
 def tier_columns_values(tier_info):
@@ -533,15 +560,15 @@ def upsert_fleet_index(results_root, subscription_id, args, stats, elapsed, cost
 
 
 def read_last_known_tier(results_root, subscription_id):
-    # 从 fleet_index.csv 里读上一次真实跑完时记录的 Tier，用于和这次开始前查到的 Tier 比较
+    # 从 fleet_index.csv 里读上一次记录的 Tier 及其生效时间，用于和这次开始前查到的 Tier 比较
     fleet_path = os.path.join(results_root, "fleet_index.csv")
     if not os.path.exists(fleet_path):
-        return None
+        return None, None
     with open(fleet_path, "r", newline="", encoding="utf-8") as f:
         for row in csv.DictReader(f):
             if row.get("subscription_id") == subscription_id:
-                return row.get("quota_tier") or None
-    return None
+                return row.get("quota_tier") or None, row.get("tier_assignment_date") or None
+    return None, None
 
 
 def update_fleet_tier_only(results_root, subscription_id, tier_info):
@@ -565,14 +592,15 @@ def update_fleet_tier_only(results_root, subscription_id, tier_info):
 
 
 TIER_LOG_FIELDS = [
-    "run_id", "start_tier", "started_at_utc",
+    "run_id", "action", "start_tier", "tier_assignment_utc", "started_at_utc",
     "next_tier", "upgrade_status", "upgrade_applicable_utc",
 ]
 
 
-def append_tier_log(results_dir, run_id, start_tier_info, started_at):
-    # 给这次真实跑完的 run 打上运行前的 Tier、UTC 开始时间和升级资格，
-    # 供 record_tier_transition 按 Tier 聚合 history.csv 统计；旧版本文件缺少新列时整体重写补齐（多余的旧列会被丢弃）
+def append_tier_log(results_dir, run_id, start_tier_info, started_at, action="run"):
+    # action：run = 真实运行；skipped_* = 只查询未发请求（不计入升级统计，只用于保留 Tier 和资格的时间线）。
+    # 旧版本文件缺少新列时整体重写补齐，旧行的 action 留空（视同 run）
+    os.makedirs(results_dir, exist_ok=True)
     tier_log_path = os.path.join(results_dir, "tier_log.csv")
     rows = []
     if os.path.exists(tier_log_path):
@@ -580,9 +608,12 @@ def append_tier_log(results_dir, run_id, start_tier_info, started_at):
             rows = list(csv.DictReader(f))
     info = start_tier_info or {}
     applicable = parse_azure_time(info.get("upgrade_date"))
+    assigned = parse_azure_time(info.get("assignment_date"))
     rows.append({
         "run_id": run_id,
+        "action": action,
         "start_tier": info.get("tier") or "",
+        "tier_assignment_utc": assigned.strftime("%Y-%m-%dT%H:%M:%SZ") if assigned else "",
         "started_at_utc": started_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "next_tier": info.get("next_tier") or "",
         "upgrade_status": info.get("upgrade_status") or "",
@@ -602,7 +633,8 @@ TIER_TRANSITIONS_FIELDS = [
 ]
 
 
-def record_tier_transition(results_dir, results_root, subscription_id, label, model, from_tier, to_tier, tier_info):
+def record_tier_transition(results_dir, results_root, subscription_id, label, model, from_tier, to_tier, tier_info,
+                           from_tier_assignment=None):
     # 检测到 Tier 变化时，把这之前打着 from_tier 标签的所有 run 聚合一下，回答「这个 Tier 花了几天/多少 token/多少钱」
     tier_log_path = os.path.join(results_dir, "tier_log.csv")
     history_path = os.path.join(results_dir, "history.csv")
@@ -618,19 +650,12 @@ def record_tier_transition(results_dir, results_root, subscription_id, label, mo
     total_tokens = 0
     total_cost = 0.0
     earliest_start = None
+    first_run_any_tier = None
     latest_end = None
     if os.path.exists(history_path):
         with open(history_path, "r", newline="", encoding="utf-8") as f:
             for row in csv.DictReader(f):
                 run_id = row.get("run_id")
-                if tier_by_run.get(run_id) != from_tier:
-                    continue
-                runs_count += 1
-                total_tokens += int(row.get("total_tokens") or 0)
-                try:
-                    total_cost += float(row.get("estimated_cost_usd") or 0)
-                except ValueError:
-                    pass
                 duration = float(row.get("duration_s") or 0)
                 try:
                     if started_by_run.get(run_id):
@@ -643,12 +668,31 @@ def record_tier_transition(results_dir, results_root, subscription_id, label, mo
                         )
                 except (ValueError, TypeError):
                     run_dt = None
+                if run_dt is not None and (first_run_any_tier is None or run_dt < first_run_any_tier):
+                    first_run_any_tier = run_dt
+                if tier_by_run.get(run_id) != from_tier:
+                    continue
+                runs_count += 1
+                total_tokens += int(row.get("total_tokens") or 0)
+                try:
+                    total_cost += float(row.get("estimated_cost_usd") or 0)
+                except ValueError:
+                    pass
                 if run_dt is not None:
                     if earliest_start is None or run_dt < earliest_start:
                         earliest_start = run_dt
                     end_dt = run_dt + timedelta(seconds=duration)
                     if latest_end is None or end_dt > latest_end:
                         latest_end = end_dt
+
+    # 周期起点用上一级的实际生效时间（整级都未运行也能算天数）；
+    # 若该生效时间早于该订阅的第一次运行（即开始提额前就已在这一级），改用第一次运行时间
+    prev_assigned = parse_azure_time(from_tier_assignment)
+    prev_assigned = prev_assigned.replace(tzinfo=None) if prev_assigned else None
+    if prev_assigned and (first_run_any_tier is None or prev_assigned >= first_run_any_tier):
+        period_start = prev_assigned
+    else:
+        period_start = earliest_start or prev_assigned
 
     period_end = latest_end
     assignment_date = tier_info.get("assignment_date") if tier_info else None
@@ -659,8 +703,8 @@ def record_tier_transition(results_dir, results_root, subscription_id, label, mo
         except ValueError:
             pass
     days_elapsed = None
-    if earliest_start and period_end:
-        days_elapsed = (period_end - earliest_start).total_seconds() / 86400.0
+    if period_start and period_end:
+        days_elapsed = (period_end - period_start).total_seconds() / 86400.0
 
     transitions_path = os.path.join(results_root, "tier_transitions.csv")
     is_new = not os.path.exists(transitions_path)
@@ -676,7 +720,7 @@ def record_tier_transition(results_dir, results_root, subscription_id, label, mo
             "to_tier": to_tier,
             "detected_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "tier_assignment_date": assignment_date or "",
-            "period_start": earliest_start.strftime("%Y-%m-%dT%H:%M:%SZ") if earliest_start else "",
+            "period_start": period_start.strftime("%Y-%m-%dT%H:%M:%SZ") if period_start else "",
             "period_end": period_end.strftime("%Y-%m-%dT%H:%M:%SZ") if period_end else "",
             "days_in_from_tier": f"{days_elapsed:.2f}" if days_elapsed is not None else "",
             "runs_in_from_tier": runs_count,
@@ -690,18 +734,25 @@ def detect_tier_change(args, tier_info):
     # 与 fleet_index.csv 中上次记录的 Tier 对比；有变化时记录上一级 Tier 的升级统计并提醒调高部署 TPM
     subscription_id = getattr(args, "subscription_id", None) or args.label
     results_root = getattr(args, "results_root", args.results_dir)
-    last_tier = read_last_known_tier(results_root, subscription_id)
+    last_tier, last_assignment = read_last_known_tier(results_root, subscription_id)
     if not last_tier or last_tier == tier_info["tier"]:
         return False
     record_tier_transition(
         args.results_dir, results_root, subscription_id, args.label, args.model,
-        last_tier, tier_info["tier"], tier_info,
+        last_tier, tier_info["tier"], tier_info, last_assignment,
     )
     print(
         f"[{args.label}] 检测到配额 Tier 发生变化：{last_tier} -> {tier_info['tier']}！"
         f"请先去 Azure Foundry 门户把 {args.model} 这个部署的 TPM 配额调整到新 Tier 的上限。",
         flush=True,
     )
+    last_n, current_n = tier_number(last_tier), tier_number(tier_info["tier"])
+    if last_n is not None and current_n is not None and current_n - last_n > 1:
+        print(
+            f"[{args.label}] 注意：上次记录后跨过了多个 Tier（{last_tier} -> {tier_info['tier']}），中间 Tier 没有运行记录，"
+            f"升级统计合并为一行，天数包含中间 Tier。每次升级后运行一次脚本（被跳过也可以）可以避免。",
+            flush=True,
+        )
     return True
 
 
@@ -740,6 +791,9 @@ async def run(args, stop_event):
                     flush=True,
                 )
                 update_fleet_tier_only(getattr(args, "results_root", args.results_dir), subscription_id, start_tier_info)
+                append_tier_log(
+                    args.results_dir, time.strftime("%Y%m%d_%H%M%S"), start_tier_info, started_at, "skipped_tier_change"
+                )
                 return
         else:
             print(f"[{args.label}] 开始前查询配额 Tier 失败（需本机已 az login 且订阅ID正确）", flush=True)
@@ -882,6 +936,7 @@ def load_accounts_csv(path, defaults):
                 no_tier_check=defaults.no_tier_check,
                 force=defaults.force,
                 csv_row_index=line_no - 2,
+                target_tier=(row.get("target_tier") or "").strip() or DEFAULT_TARGET_TIER,
             )
             configs.append(cfg)
     return configs
@@ -899,7 +954,7 @@ async def run_all(configs, accounts_file=None, include_eligible=False):
 
     configs = await precheck_upgrade_eligibility(configs, loop, accounts_file, include_eligible)
     if not configs:
-        print("所有订阅都已具备升级资格或无需运行，本次没有发送任何请求，不产生费用。")
+        print("所有订阅都已达到目标 Tier 或已具备升级资格，本次没有发送任何请求，不产生费用。")
         return
     results = await asyncio.gather(*(run(cfg, stop_event) for cfg in configs), return_exceptions=True)
     for cfg, result in zip(configs, results):
@@ -924,16 +979,35 @@ async def precheck_upgrade_eligibility(configs, loop, accounts_file, include_eli
 
     to_run = []
     for cfg, info in zip(configs, infos):
-        if has_upgrade_eligibility(info) and not include_eligible:
+        target_reached = reached_target_tier(info, cfg.target_tier)
+        eligible = has_upgrade_eligibility(info)
+        overdue = eligible and upgrade_overdue(info)
+        if target_reached or (eligible and not overdue and not include_eligible):
             # 升级后紧接着就可能拿到下一级资格；跳过运行也要记录这次 Tier 变化，否则升级统计会漏掉
             if detect_tier_change(cfg, info):
                 update_fleet_tier_only(cfg.results_root, cfg.subscription_id, info)
+            append_tier_log(
+                cfg.results_dir, time.strftime("%Y%m%d_%H%M%S"), info, datetime.now(timezone.utc),
+                "skipped_target" if target_reached else "skipped_eligible",
+            )
+            if target_reached:
+                print(
+                    f"[{cfg.label}] 已达到目标 {cfg.target_tier}（当前 {info['tier']}），本次跳过（未发送任何请求，不产生费用）。"
+                    f"如不再需要，可以删除该测试资源或轮换 Key。",
+                    flush=True,
+                )
+            else:
+                print(
+                    f"[{cfg.label}] 已具备升级资格，本次跳过（未发送任何请求，不产生费用）：{describe_upgrade(info)}"
+                    f"。如需继续提额，加 --include-eligible 运行。",
+                    flush=True,
+                )
+            continue
+        if overdue and not include_eligible:
             print(
-                f"[{cfg.label}] 已具备升级资格，本次跳过（未发送任何请求，不产生费用）：{describe_upgrade(info)}"
-                f"。如需继续冲刺，加 --include-eligible 运行。",
+                f"[{cfg.label}] 已超过最早生效时间 {ELIGIBLE_GRACE_HOURS} 小时仍未升级，自动恢复提额：{describe_upgrade(info)}",
                 flush=True,
             )
-            continue
         cfg.preloaded_tier_info = info
         to_run.append(cfg)
     return to_run
@@ -981,7 +1055,7 @@ def main():
     parser.add_argument(
         "--include-eligible",
         action="store_true",
-        help="已具备升级资格（Available）的订阅默认会被跳过；加上此开关则仍然继续冲刺（例如过了最早生效时间仍未升级时）",
+        help="已具备升级资格（Available）的订阅默认会被跳过；加上此开关则仍然继续提额（例如过了最早生效时间仍未升级时）",
     )
     args = parser.parse_args()
 

@@ -1,5 +1,28 @@
 # Foundry Quota Booster 更新记录 / Changelog
 
+## v1.0.3 - 2026-12-24
+
+目标 Tier、超时自动恢复，以及更完整的 Tier 升级记录。 / Target tier, automatic resume for overdue upgrades, and a more complete tier upgrade history.
+
+- 新增：`accounts.csv` 可选列 `target_tier`（默认 `Tier 6`），达到目标后自动跳过，不再产生费用；`--include-eligible` 对其无效。
+- 新增：已有升级资格但超过最早生效时间 48 小时仍未升级的订阅，运行时自动恢复提额。
+- 新增：`tier_log.csv` 增加 `action` 和 `tier_assignment_utc` 列；跳过时也记录一行（`skipped_eligible` / `skipped_target` / `skipped_tier_change`），不计入运行次数和费用。
+- 新增：两次运行之间连续升了多级时给出提示，升级统计合并为一行。
+- 修改：`tier_transitions.csv` 的天数改为从该 Tier 的实际生效时间算起（开始提额的那一级从第一次运行算起）；整级未运行也能算出天数。
+
+相对 v1.0.2 修复的问题：v1.0.2 跳过订阅时不写 `tier_log.csv`；Tier 天数从该级第一次运行算起（少算了生效到首次运行之间的时间），整级未运行时没有天数。
+
+升级注意事项：
+
+- 旧的 `accounts.csv` 和 `tier_log.csv` 可直接使用，新列会自动处理。
+- 超时 48 小时的订阅会**自动恢复提额并产生费用**，不需要加 `--include-eligible`。
+- `tier_transitions.csv` 中已有的记录不会自动按新口径重算。
+
+已知限制：
+
+- 从未实际提额过的订阅（例如首次运行时就已有升级资格）没有比较基准，它的这次 Tier 变化不会写入 `tier_transitions.csv`。
+- Tier 查询失败时仍按 CSV 参数提额，此时不会按资格或目标 Tier 跳过，该次运行也不计入任何 Tier 的统计。
+
 ## v1.0.2 - 2026-12-07
 
 已具备升级资格的订阅自动跳过、Tier 状态回写和多订阅运行指引。 / Skip eligible subscriptions, write tier status back to the CSV, and multi-subscription guidance.

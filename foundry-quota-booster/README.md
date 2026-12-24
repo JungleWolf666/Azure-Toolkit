@@ -60,6 +60,7 @@ cp accounts.example.csv accounts.csv
 | `duration` | 运行秒数；留空默认 3600 |
 | `max_tokens` | 每次请求的输出上限；留空默认 100（推荐） |
 | `prompt_repeat` | 把 `prompt.txt` 重复 N 次作为输入；留空默认 10（推荐，约 8K 输入） |
+| `target_tier` | 可选，目标 Tier，如 `Tier 4`；留空默认 `Tier 6`。达到目标后自动跳过，不再产生费用 |
 
 > 脚本按**列名**读取，调整列顺序不影响运行。`current_tier`、`next_tier`、`upgrade_status`、`upgrade_date_utc` 四列固定放在 `name`、`subscription` 之后：旧文件缺少这几列时，首次运行会自动补上并排到该位置。**新增订阅时这几列可以留空，也可以直接填 `Unchecked`**，脚本会把空单元格统一补成 `Unchecked`，表示"尚未查到"；查到真实值后自动覆盖，查询失败时保留原值不覆盖。这几列只保存**最新一次的快照**；每次运行的历史记录仍在结果目录的 `tier_log.csv` 里（它还要用来统计每个 Tier 花了多少天/费用，不能删）。CSV 里每行的 `concurrency`、`duration` 优先于命令行参数，命令行里的同名参数只在 CSV 留空时生效。
 
@@ -70,7 +71,7 @@ team-a,00000000-0000-0000-0000-000000000000,Unchecked,Unchecked,Unchecked,Unchec
 
 > `accounts.csv` 含明文 Key，请勿分发，建议 `chmod 600 accounts.csv`。完成后删除测试资源或轮换 Key。
 
-**已具备升级资格的订阅自动跳过**：每次运行开始前，脚本会并发查询所有订阅的 Tier，把结果写回 `current_tier` / `next_tier` / `upgrade_status` / `upgrade_date_utc` 四列，并**跳过状态为 `Available` 的订阅**（不发送任何请求、不产生费用）。Azure 会在该订阅的"最早生效时间"之后自动升级，不需要继续冲刺（实测：资格出现后暂停运行，仍按时升级）。升级后下一级资格可能紧接着就出现，订阅会继续被跳过；脚本仍会记录这次 Tier 变化（`tier_transitions.csv`）并提醒调高部署 TPM。如果过了最早生效时间仍未升级，加 `--include-eligible` 让这些订阅继续冲刺：
+**已具备升级资格的订阅自动跳过**：每次运行开始前，脚本会并发查询所有订阅的 Tier，把结果写回 `current_tier` / `next_tier` / `upgrade_status` / `upgrade_date_utc` 四列，并**跳过状态为 `Available` 的订阅**（不发送任何请求、不产生费用）。Azure 会在该订阅的"最早生效时间"之后自动升级，不需要继续提额（实测：资格出现后暂停运行，仍按时升级）。升级后下一级资格可能紧接着就出现，订阅会继续被跳过；脚本仍会记录这次 Tier 变化（`tier_transitions.csv`）并提醒调高部署 TPM。如果过了最早生效时间仍未升级，加 `--include-eligible` 让这些订阅继续提额；超过最早生效时间 48 小时仍未升级的订阅，脚本运行时会自动恢复提额（只在你运行脚本时判断，不会自行在后台运行）。已达到 `target_tier` 的订阅也会自动跳过（`--include-eligible` 对它无效，需要继续时调高 `target_tier`）。两种跳过都会在 `tier_log.csv` 中记一行（`skipped_eligible` / `skipped_target`）。每次升级后至少运行一次脚本（被跳过也可以），升级统计才会写入 `tier_transitions.csv`。如果两次运行之间连续升了多级，中间 Tier 没有运行记录，脚本会提示，并把升级统计合并成一行（天数包含中间 Tier）：
 
 ```bash
 python quota_booster.py --accounts-file accounts_tier3.csv --include-eligible
@@ -121,7 +122,7 @@ python3 quota_booster.py
 | `--cache-bust` | 关闭 prompt 缓存（默认开启缓存，费用约为关闭时的 1/5） |
 | `--force` | Tier 刚升级时仍按当前配置运行（默认会跳过并提示先调整 TPM） |
 | `--no-tier-check` | 不查询 Tier（同时也不会做升级资格跳过） |
-| `--include-eligible` | 已具备升级资格（`Available`）的订阅默认被跳过，加此开关则仍然继续冲刺 |
+| `--include-eligible` | 已具备升级资格（`Available`）的订阅默认被跳过，加此开关则仍然继续提额 |
 | `--no-price-lookup` | 不联网查价，只用内置单价 |
 
 ## 5. 各 Tier 推荐配置（gpt-5-nano，GlobalStandard）
@@ -142,11 +143,11 @@ python3 quota_booster.py
 - 费用为估算值（开启缓存），以 Azure 账单为准。
 - 本地运行的主要限制是**上传带宽**：约需 Tier 3 27 Mbps、Tier 4 55 Mbps、Tier 5 90 Mbps、Tier 6 135 Mbps，并建议预留 20–30% 余量。不要经过代理。
 
-### 5.1 同时冲刺多个订阅（以一次 10 个订阅为例）
+### 5.1 同时为多个订阅提额（以一次 10 个订阅为例）
 
-上表是**单个订阅**的推荐配置。实际场景常常是 `accounts.csv` 里一次放多个订阅、在同一个进程里同时冲刺——这时并发数和所需带宽要按**订阅数量总和**估算，不能只看单个订阅那一行（见第 3 节"资源按总量计算"的说明）。下表以 10 个同 Tier 订阅同时运行为例：
+上表是**单个订阅**的推荐配置。实际场景常常是 `accounts.csv` 里一次放多个订阅、在同一个进程里同时提额——这时并发数和所需带宽要按**订阅数量总和**估算，不能只看单个订阅那一行（见第 3 节"资源按总量计算"的说明）。下表以 10 个同 Tier 订阅同时运行为例：
 
-| 10 个同 Tier 订阅同时冲刺 | 总并发 | 总目标 TPM | 预估总带宽（含 20–30% 余量） | 建议运行位置 |
+| 10 个同 Tier 订阅同时提额 | 总并发 | 总目标 TPM | 预估总带宽（含 20–30% 余量） | 建议运行位置 |
 |---|---:|---:|---:|---|
 | 10 × Tier 1 | 350 | 50M | 约 36–39 Mbps | 本地电脑（普通宽带即可，已实测验证） |
 | 10 × Tier 2 | 1100 | 160M | 约 115–125 Mbps | 本地千兆宽带/专线，或 Azure VM |
@@ -177,9 +178,9 @@ python3 quota_booster.py
 
 ## 6. 在 Azure VM 上运行（Tier 4 及以上）
 
-在 **Foundry 资源所在区域**创建 Ubuntu 24.04 VM，规格 **`Standard_D4s_v5`**（4 vCPU / 16 GB）可以覆盖单个订阅 Tier 1–6、以及几个订阅的小规模批量冲刺：脚本是单进程，主要依赖单核性能和网络，大部分场景下更多 vCPU 帮助不大。身份验证选 SSH 公钥，网络安全组只允许自己的 IP 访问 22 端口。
+在 **Foundry 资源所在区域**创建 Ubuntu 24.04 VM，规格 **`Standard_D4s_v5`**（4 vCPU / 16 GB）可以覆盖单个订阅 Tier 1–6、以及几个订阅的小规模批量提额：脚本是单进程，主要依赖单核性能和网络，大部分场景下更多 vCPU 帮助不大。身份验证选 SSH 公钥，网络安全组只允许自己的 IP 访问 22 端口。
 
-> **批量冲刺多个订阅时的规格提醒**：按 5.1 节估算，带宽一般不是瓶颈（Dv5 系列 NIC 上限普遍有数 Gbps），但单进程处理几千个并发连接时，CPU/事件循环开销没有被充分验证过。10 个以内同 Tier 订阅（如 10×Tier1/Tier2）`D4s_v5` 通常够用；订阅数更多或 Tier 更高（如 10×Tier3 即 3000 并发）建议先用 `duration=120` 短测，如果出现大量非 429 的网络/超时错误，换成 `Standard_D8s_v5`（8 vCPU）再正式跑。
+> **批量为多个订阅提额时的规格提醒**：按 5.1 节估算，带宽一般不是瓶颈（Dv5 系列 NIC 上限普遍有数 Gbps），但单进程处理几千个并发连接时，CPU/事件循环开销没有被充分验证过。10 个以内同 Tier 订阅（如 10×Tier1/Tier2）`D4s_v5` 通常够用；订阅数更多或 Tier 更高（如 10×Tier3 即 3000 并发）建议先用 `duration=120` 短测，如果出现大量非 429 的网络/超时错误，换成 `Standard_D8s_v5`（8 vCPU）再正式跑。
 
 VM 需要在 Azure 门户或 Azure CLI 中自行创建；`setup_vm.sh` 只负责在已创建的 VM 内安装 Python 环境、依赖、tmux 和 Azure CLI，并调高文件句柄上限。
 
@@ -219,7 +220,7 @@ az vm list -d --query "[?publicIps=='<VM公网IP>'].{resourceGroup:resourceGroup
 # 2. 为 VM 开启系统分配的托管标识，记下返回的 principalId
 az vm identity assign -g <resourceGroup> -n <vmName> --subscription <该VM所在订阅ID>
 
-# 3. 给这个 principalId 在每个要冲刺的订阅上都分配"读者"角色
+# 3. 给这个 principalId 在每个要提额的订阅上都分配"读者"角色
 #    （多个订阅需要循环执行；只需要读权限来查询 quotaTiers，不需要更高权限）
 az role assignment create \
   --assignee-object-id <principalId> \
@@ -266,12 +267,12 @@ az login --identity          # 几秒内完成，无需任何浏览器交互
 | `run_<时间戳>.txt` | 单次运行汇总 |
 | `history.csv` | 每次运行一行 |
 | `cumulative_summary.txt` | 累计请求数、Token 和费用 |
-| `tier_log.csv` | 每次运行的 Tier、UTC 开始时间，以及运行前查到的升级资格（下一级、状态、最早生效时间） |
+| `tier_log.csv` | 每次运行或跳过一行：动作（`run` / `skipped_eligible` / `skipped_target` / `skipped_tier_change`）、当时的 Tier 及其生效时间、UTC 开始时间，以及升级资格（下一级、状态、最早生效时间）。只有 `run` 计入运行次数和费用 |
 
 `results/` 根目录下：
 
 - `fleet_index.csv`：每个订阅一行，包含最近一次运行结果和当前 Tier。
-- `tier_transitions.csv`：每次升级自动追加一行，记录该 Tier 的起止时间、天数、运行次数、累计 Token 和费用。
+- `tier_transitions.csv`：每次升级自动追加一行，记录该 Tier 的起止时间、天数、运行次数、累计 Token 和费用。起点是该 Tier 的实际生效时间，终点是下一级的实际生效时间；开始提额时所在的那一级（通常是 Tier 1），起点改为第一次运行的时间。整级都没有运行时，运行次数和费用为 0，天数照常计算。
 
 **时间约定**：CSV 里的时间一律是 UTC（带 Z），与 Azure 后台一致，便于跨机器、跨时区对照；屏幕和运行汇总里同时显示本地时间。`run_<时间戳>.txt` 文件名是运行结束时的本机本地时间。
 

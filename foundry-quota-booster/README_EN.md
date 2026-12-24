@@ -60,6 +60,7 @@ One row per subscription / Foundry resource. All rows run at the same time, inde
 | `duration` | Run time in seconds; default 3600 |
 | `max_tokens` | Output limit per request; default 100 (recommended) |
 | `prompt_repeat` | Repeat `prompt.txt` N times as input; default 10 (recommended, about 8K input) |
+| `target_tier` | Optional target tier, e.g. `Tier 4`; default `Tier 6`. Once reached, the subscription is skipped and incurs no further cost |
 
 > Columns are read by **name**, so their order does not matter. The four columns `current_tier`, `next_tier`, `upgrade_status` and `upgrade_date_utc` are kept right after `name` and `subscription`: if an older file lacks them, the first run adds them there. **For a new subscription you can leave these columns empty or write `Unchecked`**; empty cells are filled with `Unchecked` ("not queried yet"), replaced by real values once queried, and left unchanged if a query fails. They only hold the **latest snapshot**; the per-run history stays in `tier_log.csv` in the results folder (also used for the per-tier days and cost report, so do not delete it). Per-row `concurrency` and `duration` in the CSV take precedence over the command-line options, which only apply when the CSV cell is empty.
 
@@ -70,7 +71,7 @@ team-a,00000000-0000-0000-0000-000000000000,Unchecked,Unchecked,Unchecked,Unchec
 
 > `accounts.csv` contains plaintext keys. Do not share it; consider `chmod 600 accounts.csv`. Delete the test resource or rotate the keys when finished.
 
-**Subscriptions that are already eligible are skipped automatically**: before each run the script queries the tier of all subscriptions in parallel, writes the result back to the four columns above, and **skips subscriptions whose status is `Available`** (no requests, no cost). Azure upgrades them automatically after the earliest effective time, so further boosting is not needed (observed: pausing after eligibility still upgraded on time). Eligibility for the next tier can appear right after an upgrade, so the subscription keeps being skipped; the script still records the tier change (`tier_transitions.csv`) and reminds you to raise the deployment TPM. If a subscription has not been upgraded after its earliest effective time, add `--include-eligible` to keep boosting it:
+**Subscriptions that are already eligible are skipped automatically**: before each run the script queries the tier of all subscriptions in parallel, writes the result back to the four columns above, and **skips subscriptions whose status is `Available`** (no requests, no cost). Azure upgrades them automatically after the earliest effective time, so further boosting is not needed (observed: pausing after eligibility still upgraded on time). Eligibility for the next tier can appear right after an upgrade, so the subscription keeps being skipped; the script still records the tier change (`tier_transitions.csv`) and reminds you to raise the deployment TPM. If a subscription has not been upgraded after its earliest effective time, add `--include-eligible` to keep boosting it; a subscription still not upgraded 48 hours after its earliest effective time is resumed automatically (checked only when you run the script; nothing runs in the background). Subscriptions that have reached their `target_tier` are skipped too (`--include-eligible` does not override this; raise `target_tier` to continue). Both kinds of skip add a row to `tier_log.csv` (`skipped_eligible` / `skipped_target`). Run the script at least once after each upgrade (a skipped run is enough) so the upgrade is recorded in `tier_transitions.csv`. If several tiers were skipped between two runs, the intermediate tiers have no run record, so the script warns you and merges the statistics into one row (the days include the intermediate tiers):
 
 ```bash
 python quota_booster.py --accounts-file accounts_tier3.csv --include-eligible
@@ -264,12 +265,12 @@ Each subscription gets a folder `results/<alias>_<first 8 chars of subscription 
 | `run_<timestamp>.txt` | Summary of a single run |
 | `history.csv` | One row per run |
 | `cumulative_summary.txt` | Cumulative requests, tokens and cost |
-| `tier_log.csv` | Per run: tier, UTC start time, and the upgrade eligibility found before the run (next tier, status, earliest effective time) |
+| `tier_log.csv` | One row per run or skip: action (`run` / `skipped_eligible` / `skipped_target` / `skipped_tier_change`), the tier and its effective time, UTC start time, and upgrade eligibility (next tier, status, earliest effective time). Only `run` rows count toward runs and cost |
 
 In the `results/` root:
 
 - `fleet_index.csv`: one row per subscription with the latest run and current tier.
-- `tier_transitions.csv`: one row appended per upgrade, with the tier's start/end time, days, number of runs, total tokens and cost.
+- `tier_transitions.csv`: one row appended per upgrade, with the tier's start/end time, days, number of runs, total tokens and cost. The period starts at the tier's actual effective time and ends at the next tier's effective time; for the tier where boosting began (usually Tier 1) it starts at the first run. A tier with no runs shows 0 runs and cost, with days still calculated.
 
 **Time convention**: all times in the CSV files are UTC (with a trailing Z), matching Azure, so results from different machines and time zones can be compared; the screen output and run summaries show local time as well. The `run_<timestamp>.txt` file name is the machine's local time at the end of the run.
 
